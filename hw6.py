@@ -699,5 +699,101 @@ class ToyFS:
         # Return the directory contents.
         return entries
     
+    def stat(self, path):
+        # Find the inode associated with the path.
+        inode = self.resolve_path(path)
+
+        # Retrieve the inode's information.
+        inode_type, size, direct, indirect = self.read_inode(inode)
+
+        # Determine whether this is a file or directory.
+        if inode_type == TYPE_FILE:
+            type_name = "file"
+        else:
+            type_name = "directory"
+
+        # Collect all allocated direct data blocks.
+        blocks = []
+
+        for block in direct:
+            if block != 0:
+                blocks.append(block)
+
+        # Check whether an indirect pointer block exists.
+        if indirect != 0:
+
+            # Find the starting byte of the indirect block.
+            offset = indirect * BLOCK_SIZE
+
+            # Retrieve the indirect block's pointers.
+            indirect_blocks = struct.unpack_from(
+                "<64I", self.disk, offset
+            )
+
+            # Collect all allocated indirect data blocks.
+            for block in indirect_blocks:
+                if block != 0:
+                    blocks.append(block)
+
+        # Count data blocks and the indirect pointer block.
+        total_blocks = len(blocks)
+
+        if indirect != 0:
+            total_blocks += 1
+
+        # Return the file or directory's information.
+        return {
+            "inode": inode,
+            "type": type_name,
+            "size": size,
+            "blocks": blocks,
+            "indirect": indirect,
+            "total_blocks": total_blocks
+        }
+
+    def fsstat(self):
+        # Initialize counters.
+        used_inodes = 0
+        used_blocks = 0
+        files = 0
+        directories = 0
+
+        # Search through the inode bitmap.
+        for i in range(NUM_INODES):
+
+            # Check whether the inode is occupied.
+            if self.get_bit(INODE_BITMAP, i) == 1:
+                used_inodes += 1
+
+                # Retrieve the inode's type.
+                inode_type, _, _, _ = self.read_inode(i)
+
+                # Count files and directories separately.
+                if inode_type == TYPE_FILE:
+                    files += 1
+                elif inode_type == TYPE_DIR:
+                    directories += 1
+
+        # Search through the data block bitmap.
+        for i in range(DATA_START, NUM_BLOCKS):
+
+            # Check whether the data block is occupied.
+            if self.get_bit(DATA_BITMAP, i) == 1:
+                used_blocks += 1
+
+        # Calculate available inodes and data blocks.
+        free_inodes = NUM_INODES - used_inodes
+        free_blocks = NUM_DATA_BLOCKS - used_blocks
+
+        # Return the file system statistics.
+        return {
+            "used_inodes": used_inodes,
+            "free_inodes": free_inodes,
+            "used_blocks": used_blocks,
+            "free_blocks": free_blocks,
+            "files": files,
+            "directories": directories
+        }
+
 if __name__ == "__main__":
     fs = ToyFS()

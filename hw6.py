@@ -10,6 +10,7 @@ INODE_SIZE = 64
 NUM_DIRECT = 10
 DIR_ENTRY_SIZE = 32
 MAX_NAME_SIZE = 28
+DIR_ENTRY_FORMAT = "<28sI"
 
 # Disk layout. 
 SUPERBLOCK = 0
@@ -165,12 +166,209 @@ class ToyFS:
 
         return inode_type, size, direct, indirect
 
+    # Find the starting byte of the directory entry.
+    def dir_entry_offset(self, block, slot):
+        return (block * BLOCK_SIZE) + (slot * DIR_ENTRY_SIZE)
+
+    def write_dir_entry(self, block, slot, name, inode):
+        offset = self.dir_entry_offset(block, slot)
+
+        # Convert the name into bytes.
+        name_bytes = name.encode()
+
+        # Check the name's length.
+        if len(name_bytes) > MAX_NAME_SIZE:
+            raise FSError("name too long")
+
+        # Store the name and inode number.
+        struct.pack_into(
+            DIR_ENTRY_FORMAT,
+            self.disk,
+            offset,
+            name_bytes,
+            inode
+        )
+
+    def read_dir_entry(self, block, slot):
+        offset = self.dir_entry_offset(block, slot)
+
+        name, inode = struct.unpack_from(
+            DIR_ENTRY_FORMAT,
+            self.disk,
+            offset
+        )
+
+        # Remove padding and convert bytes back to a string.
+        name = name.rstrip(b"\x00").decode()
+
+        return name, inode
+
+
+    def find_entry(self, dir_inode, name):
+        # Retrieve the directory's inode information.
+        inode_type, size, direct, indirect = self.read_inode(dir_inode)
+
+        # Make sure the inode represents a directory.
+        if inode_type != TYPE_DIR:
+            raise FSError("not a directory")
+
+        # Search through the directory's direct block pointers.
+        for block in direct:
+
+            # Skip unallocated block pointers.
+            if block == 0:
+                continue
+
+            # Search all eight slots within the block.
+            for slot in range(ENTRIES_PER_BLOCK):
+                entry_name, inode = self.read_dir_entry(block, slot)
+
+                # Return the entry's location and inode if found.
+                if entry_name == name:
+                    return block, slot, inode
+
+        # No matching entry was found.
+        return None
+
+    def find_free_slot(self, dir_inode):
+        # Retrieve the directory's inode information.
+        inode_type, size, direct, indirect = self.read_inode(dir_inode)
+
+        # Search through allocated directory blocks.
+        for block in direct:
+
+            # Skip unallocated block pointers.
+            if block == 0:
+                continue
+
+            # Search all eight slots within the block.
+            for slot in range(ENTRIES_PER_BLOCK):
+                name, inode = self.read_dir_entry(block, slot)
+
+                # An empty name indicates an available slot.
+                if name == "":
+                    return block, slot
+
+        # No available slots were found.
+        return None
+
+    def add_dir_entry(self, dir_inode, name, inode):
+        # Retrieve the parent directory's inode information.
+        inode_type, size, direct, indirect = self.read_inode(dir_inode)
+
+        # Verify that the parent is a directory.
+        if inode_type != TYPE_DIR:
+            raise FSError("not a directory")
+
+        # Check the maximum name length in bytes.
+        if len(name.encode()) > MAX_NAME_SIZE:
+            raise FSError("name too long")
+
+        # Reject empty names and names containing null bytes.
+        if not name or "\x00" in name:
+            raise FSError("invalid name")
+
+        # Prevent duplicate names within the directory.
+        if self.find_entry(dir_inode, name) is not None:
+            raise FSError("exists")
+
+        # Find an empty slot in an existing directory block.
+        location = self.find_free_slot(dir_inode)
+
+        # Allocate another block if all existing slots are occupied.
+        if location is None:
+
+            # Search for an unused direct pointer.
+            for i in range(NUM_DIRECT):
+                if direct[i] == 0:
+
+                    # Allocate a block and store its block number.
+                    direct[i] = self.alloc_block()
+
+                    # Use the first slot of the new block.
+                    location = (direct[i], 0)
+                    break
+
+        # No available slots or direct pointers remain.
+        if location is None:
+            raise FSError("directory full")
+
+        # Unpack the location into block and slot numbers.
+        block, slot = location
+
+        # Store the name and its associated inode number.
+        self.write_dir_entry(block, slot, name, inode)
+
+        # Increase the directory size by one entry (32 bytes).
+        size += DIR_ENTRY_SIZE
+
+        # Save the updated size and pointers back to the disk.
+        self.write_inode(dir_inode, inode_type, size, direct, indirect)
+
+    # Breaks path into its individual components, 
+    # ignoring empty parts caused by extra slashes.
+    def split_path(self, path):
+        # Require an absolute path.
+        if not path.startswith("/"):
+            raise FSError("absolute path required")
+
+        # Split the path into individual names.
+        parts = path.split("/")
+
+        # Remove empty parts caused by extra slashes.
+        parts = [part for part in parts if part != ""]
+
+        return parts
+
+    # Find the inode number associated with a 
+    # given path.
+    def resolve_path(self, path):
+        # Split the path into individual names.
+        parts = self.split_path(path)
+
+        # Start at the root directory (inode 0).
+        current = 0
+
+        # Navigate through each part of the path.
+        for name in parts:
+
+            # Search the current directory for the name.
+            entry = self.find_entry(current, name)
+
+            # Raise an error if the name does not exist.
+            if entry is None:
+                raise FSError("name not found")
+
+            # Move to the inode associated with the entry.
+            current = entry[2]
+
+        # Return the final inode number.
+        return current
+
+    # Find parent directory's inode and the final name in a given path.
+    def resolve_parent(self, path):
+        # Split the path into individual names.
+        parts = self.split_path(path)
+
+        # The root directory has no parent.
+        if len(parts) == 0:
+            raise FSError("invalid path")
+
+        # Separate the final name from its parent path.
+        name = parts[-1]
+        parent_path = "/" + "/".join(parts[:-1])
+
+        # Find the parent directory's inode.
+        parent = self.resolve_path(parent_path)
+
+        # Verify that the parent is a directory.
+        inode_type, size, direct, indirect = self.read_inode(parent)
+
+        if inode_type != TYPE_DIR:
+            raise FSError("not a directory")
+
+        # Return the parent's inode number and the final name.
+        return parent, name
+
 if __name__ == "__main__":
     fs = ToyFS()
-
-    print(fs.read_inode(0))
-    print(fs.get_bit(INODE_BITMAP, 0))
-    print(fs.get_bit(DATA_BITMAP, 19))
-
-    print(fs.alloc_inode())
-    print(fs.alloc_block())

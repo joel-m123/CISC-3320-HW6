@@ -370,5 +370,79 @@ class ToyFS:
         # Return the parent's inode number and the final name.
         return parent, name
 
+    def mkdir(self, path):
+        # Find the parent directory and new directory name.
+        parent, name = self.resolve_parent(path)
+
+        # Make sure the name does not already exist.
+        if self.find_entry(parent, name) is not None:
+            raise FSError("exists")
+
+        # Save a temporary copy in case allocation fails.
+        backup = self.disk[:]
+
+        try:
+            # Allocate an inode and data block for the directory.
+            inode = self.alloc_inode()
+            block = self.alloc_block()
+
+            # Initialize the directory's direct pointers.
+            direct = [0] * NUM_DIRECT
+            direct[0] = block
+
+            # Store the new directory's inode.
+            self.write_inode(inode, TYPE_DIR, 0, direct, 0)
+
+            # Add the new directory to its parent.
+            self.add_dir_entry(parent, name, inode)
+
+        except FSError:
+            # Restore the original disk if the operation fails.
+            self.disk[:] = backup
+            raise
+
+    def ls(self, path):
+        # Find the directory's inode number.
+        inode = self.resolve_path(path)
+
+        # Retrieve the directory's inode information.
+        inode_type, size, direct, indirect = self.read_inode(inode)
+
+        # Make sure the path refers to a directory.
+        if inode_type != TYPE_DIR:
+            raise FSError("not a directory")
+
+        # Temporary list to store the results.
+        entries = []
+
+        # Search through the directory's allocated blocks.
+        for block in direct:
+
+            # Skip unallocated block pointers.
+            if block == 0:
+                continue
+
+            # Read every directory entry in the block.
+            for slot in range(ENTRIES_PER_BLOCK):
+                name, entry_inode = self.read_dir_entry(block, slot)
+
+                # Skip empty directory entries.
+                if name == "":
+                    continue
+
+                # Retrieve the entry's inode information.
+                entry_type, entry_size, _, _ = self.read_inode(entry_inode)
+
+                # Mark directories with a trailing slash.
+                if entry_type == TYPE_DIR:
+                    name += "/"
+                    entry_size = 0
+
+                # Add the name and size to our results.
+                entries.append((name, entry_size))
+
+        # Return the directory contents.
+        return entries
+    
 if __name__ == "__main__":
     fs = ToyFS()

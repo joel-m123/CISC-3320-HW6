@@ -74,7 +74,7 @@ class ToyFS:
         # Write the root directory's inode.
         self.write_inode(root_inode, TYPE_DIR, 0, direct, 0)
 
-    # Return a free inode.
+    # Allocate and return the first free inode.
     def alloc_inode(self):
         # Find the first free inode.
         for i in range(NUM_INODES):
@@ -84,7 +84,7 @@ class ToyFS:
 
         raise FSError("no free inodes")
 
-    # Return a free block.
+    # Allocate and return the first free data block.
     def alloc_block(self):
         # Find the first free data block.
         for i in range(DATA_START, NUM_BLOCKS):
@@ -304,6 +304,134 @@ class ToyFS:
 
         # Save the updated size and pointers back to the disk.
         self.write_inode(dir_inode, inode_type, size, direct, indirect)
+
+    # Free all data and pointer blocks referenced by an inode.
+    def free_inode_blocks(self, direct, indirect):
+        # Free all directly referenced data blocks.
+        for block in direct:
+            if block != 0:
+                self.free_block(block)
+
+        # Check whether an indirect pointer block exists.
+        if indirect != 0:
+
+            # Find the pointer block's starting byte.
+            offset = indirect * BLOCK_SIZE
+
+            # Read all 64 block pointers.
+            blocks = struct.unpack_from("<64I", self.disk, offset)
+
+            # Free each referenced data block.
+            for block in blocks:
+                if block != 0:
+                    self.free_block(block)
+
+            # Free the indirect pointer block itself.
+            self.free_block(indirect)
+
+    # Write data to a file at the specified path.
+    def write(self, path, data):
+
+        # Make sure the data is provided as bytes.
+        if not isinstance(data, bytes):
+            raise FSError("data must be bytes")
+
+        # Check the maximum supported file size.
+        if len(data) > MAX_FILE_SIZE:
+            raise FSError("file too large")
+
+        # Find the parent directory and filename.
+        parent, name = self.resolve_parent(path)
+
+        # Save a temporary copy in case the operation fails.
+        backup = self.disk[:]
+
+        try:
+            # Check whether the file already exists.
+            entry = self.find_entry(parent, name)
+
+            if entry is None:
+                # Allocate an inode for a new file.
+                inode = self.alloc_inode()
+
+            else:
+                # Retrieve the existing file's inode.
+                inode = entry[2]
+
+                inode_type, old_size, old_direct, old_indirect = self.read_inode(inode)
+
+                # Make sure we aren't overwriting a directory.
+                if inode_type != TYPE_FILE:
+                    raise FSError("not a file")
+
+                # Free the old file's allocated blocks.
+                self.free_inode_blocks(old_direct, old_indirect)
+
+            # Calculate how many data blocks are needed.
+            num_blocks = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
+
+            # Allocate the required data blocks.
+            data_blocks = []
+
+            for i in range(num_blocks):
+                data_blocks.append(self.alloc_block())
+
+            # Initialize the direct pointers.
+            direct = [0] * NUM_DIRECT
+
+            # Store the first 10 data block numbers.
+            for i, block in enumerate(data_blocks[:NUM_DIRECT]):
+                direct[i] = block
+
+            # Initialize the indirect pointer.
+            indirect = 0
+
+            # Allocate an indirect block if more than 10 data blocks are needed.
+            if num_blocks > NUM_DIRECT:
+
+                indirect = self.alloc_block()
+
+                # Get the data blocks that don't fit in direct pointers.
+                indirect_blocks = data_blocks[NUM_DIRECT:]
+
+                # Fill the remaining pointer positions with zeros.
+                pointer_values = indirect_blocks + [0] * (
+                    POINTERS_PER_BLOCK - len(indirect_blocks)
+                )
+
+                # Store the indirect pointers in the disk.
+                offset = indirect * BLOCK_SIZE
+
+                struct.pack_into(
+                    "<64I",
+                    self.disk,
+                    offset,
+                    *pointer_values
+                )
+
+            # Copy the file contents into the allocated data blocks.
+            for i, block in enumerate(data_blocks):
+
+                # Extract the next 256 bytes.
+                chunk = data[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE]
+
+                # Find the block's starting byte.
+                start = block * BLOCK_SIZE
+
+                # Write the data into the disk.
+                self.disk[start:start + len(chunk)] = chunk
+
+            # Save the updated inode information.
+            self.write_inode(inode, TYPE_FILE, len(data), direct, indirect)
+
+            # Add a directory entry if this is a new file.
+            if entry is None:
+                self.add_dir_entry(parent, name, inode)
+
+        except FSError:
+            # Restore the original disk if anything fails.
+            self.disk[:] = backup
+            raise
 
     # Breaks path into its individual components, 
     # ignoring empty parts caused by extra slashes.

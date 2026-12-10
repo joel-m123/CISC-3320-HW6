@@ -498,6 +498,133 @@ class ToyFS:
         # Return the parent's inode number and the final name.
         return parent, name
 
+
+    def read(self, path):
+        # Find the inode associated with the file path.
+        inode = self.resolve_path(path)
+
+        # Retrieve the file's inode information.
+        inode_type, size, direct, indirect = self.read_inode(inode)
+
+        # Make sure the inode represents a file.
+        if inode_type != TYPE_FILE:
+            raise FSError("not a file")
+
+        # Calculate how many data blocks the file occupies.
+        num_blocks = (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+
+        # Create a list to hold the data block numbers.
+        blocks = []
+
+        # Get the first 10 blocks from the direct pointers.
+        blocks.extend(direct[:min(num_blocks, NUM_DIRECT)])
+
+        # Check whether the file uses indirect pointers.
+        if num_blocks > NUM_DIRECT:
+
+            # Find the starting byte of the indirect pointer block.
+            offset = indirect * BLOCK_SIZE
+
+            # Read all 64 block pointers from the disk.
+            indirect_blocks = struct.unpack_from(
+                "<64I",
+                self.disk,
+                offset
+            )
+
+            # Add the remaining data block numbers.
+            blocks.extend(indirect_blocks[:num_blocks - NUM_DIRECT])
+
+        # Create a temporary bytearray for the file contents.
+        contents = bytearray()
+
+        # Read each data block in order.
+        for block in blocks:
+
+            # Calculate the block's starting byte.
+            start = block * BLOCK_SIZE
+
+            # Add the block's contents to our result.
+            contents.extend(self.disk[start:start + BLOCK_SIZE])
+
+        # Return exactly the file's original size.
+        return bytes(contents[:size])
+
+    def rm(self, path):
+        # Find the parent directory and filename.
+        parent, name = self.resolve_parent(path)
+
+        # Find the directory entry associated with the file.
+        entry = self.find_entry(parent, name)
+
+        # Make sure the file or directory exists.
+        if entry is None:
+            raise FSError("not found")
+
+        # Retrieve the entry's location and inode number.
+        block, slot, inode = entry
+
+        # Retrieve the target inode's information.
+        inode_type, size, direct, indirect = self.read_inode(inode)
+
+        # If this is a directory, make sure it is empty.
+        if inode_type == TYPE_DIR:
+
+            # Search through all allocated directory blocks.
+            for dir_block in direct:
+                if dir_block == 0:
+                    continue
+
+                # Check every entry in the directory block.
+                for dir_slot in range(ENTRIES_PER_BLOCK):
+                    entry_name, entry_inode = self.read_dir_entry(
+                        dir_block, dir_slot
+                    )
+
+                    # Reject deletion if any entry exists.
+                    if entry_name != "":
+                        raise FSError("directory not empty")
+
+        # Make sure the target is a valid file or directory.
+        elif inode_type != TYPE_FILE:
+            raise FSError("invalid inode type")
+
+        # Save a copy of the disk before making changes.
+        backup = self.disk[:]
+
+        try:
+            # Free all data blocks and indirect pointer blocks.
+            self.free_inode_blocks(direct, indirect)
+
+            # Mark the inode as available.
+            self.free_inode(inode)
+
+            # Clear the directory entry.
+            self.write_dir_entry(block, slot, "", 0)
+
+            # Retrieve the parent's updated inode information.
+            parent_type, parent_size, parent_direct, parent_indirect = (
+                self.read_inode(parent)
+            )
+
+            # Reduce the parent directory's size by one entry.
+            parent_size -= DIR_ENTRY_SIZE
+
+            # Save the updated parent inode.
+            self.write_inode(
+                parent,
+                parent_type,
+                parent_size,
+                parent_direct,
+                parent_indirect
+            )
+
+        except FSError:
+            # Restore the original disk if deletion fails.
+            self.disk[:] = backup
+            raise
+
+
     def mkdir(self, path):
         # Find the parent directory and new directory name.
         parent, name = self.resolve_parent(path)

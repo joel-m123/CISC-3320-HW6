@@ -37,10 +37,44 @@ class FSError(Exception):
     pass
 
 class ToyFS:
-    def __init__(self):
-        # Format the disk.
-        self.mkfs()
+    def __init__(self, image_path=None):
+        if image_path is None:
+            # Create a formatted disk.
+            self.mkfs()
 
+        else:
+            # Load an existing disk image.
+            self.load(image_path)
+
+    def save(self, image_path):
+        try:
+            # Open the disk image in binary write mode.
+            with open(image_path, "wb") as f:
+
+                # Write the entire simulated disk to the file.
+                f.write(self.disk)
+
+        except OSError as e:
+            raise FSError(str(e))
+
+    def load(self, image_path):
+        try:
+            # Open the disk image in binary read mode.
+            with open(image_path, "rb") as f:
+
+                # Read the disk image into a temporary bytearray.
+                disk = bytearray(f.read())
+
+        except OSError as e:
+            raise FSError(str(e))
+
+        # Verify that the disk image is the correct size.
+        if len(disk) != DISK_SIZE:
+            raise FSError("invalid disk image size")
+
+        # Replace the current disk with the loaded disk.
+        self.disk = disk
+        
     def mkfs(self):
         # Assign byte array for disk.
         self.disk = bytearray(DISK_SIZE)

@@ -49,6 +49,7 @@ Available commands:
     rm /path             Delete a file or empty directory
     stat /path           Display file information
     fsstat               Display file system statistics
+    check                Check file system consistency
     save filename        Save disk image
     load filename        Load disk image
     help                 Display commands
@@ -127,9 +128,14 @@ def main():
 
                 contents = fs.read(arguments)
 
-                # Write the exact file contents to the terminal.
+                # Write the file contents to the terminal.
                 sys.stdout.flush()
                 sys.stdout.buffer.write(contents)
+
+                # Add a newline if the file doesn't end with one.
+                if contents and not contents.endswith(b"\n"):
+                    sys.stdout.buffer.write(b"\n")
+
                 sys.stdout.buffer.flush()
 
             # Delete a file or directory.
@@ -166,6 +172,19 @@ def main():
 
                 for key, value in info.items():
                     print(f"{key}: {value}")
+
+            # Check file system consistency.
+            elif command == "check":
+                errors = fs.check_consistency()
+
+                if errors:
+                    print("Consistency errors found:")
+
+                    for error in errors:
+                        print(error)
+
+                else:
+                    print("File system is consistent.")
 
             # Save the disk image.
             elif command == "save":

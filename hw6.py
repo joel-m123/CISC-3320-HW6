@@ -74,7 +74,7 @@ class ToyFS:
 
         # Replace the current disk with the loaded disk.
         self.disk = disk
-        
+
     def mkfs(self):
         # Assign byte array for disk.
         self.disk = bytearray(DISK_SIZE)
@@ -828,6 +828,99 @@ class ToyFS:
             "files": files,
             "directories": directories
         }
+    
+    def check_consistency(self):
+        # Store all blocks referenced by allocated inodes.
+        referenced_blocks = set()
+
+        # Store all blocks marked as occupied in the bitmap.
+        allocated_blocks = set()
+
+        # Store any consistency errors we find.
+        errors = []
+
+        # Helper to validate and record a block number.
+        def record_block(block, source):
+
+            # Zero means the pointer is unused.
+            if block == 0:
+                return
+
+            # Make sure the block is within the data region.
+            if block < DATA_START or block >= NUM_BLOCKS:
+                errors.append(f"{source} has invalid block {block}")
+                return
+
+            # Check whether another pointer already references it.
+            if block in referenced_blocks:
+                errors.append(f"block {block} is referenced more than once")
+            else:
+                referenced_blocks.add(block)
+
+        # Search through every inode.
+        for inode in range(NUM_INODES):
+
+            # Skip inodes marked as free.
+            if self.get_bit(INODE_BITMAP, inode) == 0:
+                continue
+
+            # Retrieve the inode's information.
+            inode_type, size, direct, indirect = self.read_inode(inode)
+
+            # Verify that the allocated inode has a valid type.
+            if inode_type not in (TYPE_FILE, TYPE_DIR):
+                errors.append(f"inode {inode} has invalid type")
+                continue
+
+            # Collect all direct data block pointers.
+            for block in direct:
+                record_block(block, f"inode {inode}")
+
+            # Check whether an indirect pointer exists.
+            if indirect != 0:
+
+                # Record the indirect pointer block itself.
+                record_block(indirect, f"inode {inode} indirect pointer")
+
+                # Only read the pointer block if its location is valid.
+                if DATA_START <= indirect < NUM_BLOCKS:
+
+                    # Find the pointer block's starting byte.
+                    offset = indirect * BLOCK_SIZE
+
+                    # Read its 64 block pointers.
+                    indirect_blocks = struct.unpack_from(
+                        "<64I",
+                        self.disk,
+                        offset
+                    )
+
+                    # Collect all referenced data blocks.
+                    for block in indirect_blocks:
+                        record_block(block, f"inode {inode} indirect block")
+
+        # Search through the data block bitmap.
+        for block in range(DATA_START, NUM_BLOCKS):
+
+            # Record every block marked as occupied.
+            if self.get_bit(DATA_BITMAP, block) == 1:
+                allocated_blocks.add(block)
+
+        # Find blocks referenced by inodes but marked as free.
+        missing = referenced_blocks - allocated_blocks
+
+        for block in sorted(missing):
+            errors.append(f"block {block} is referenced but marked free")
+
+        # Find blocks marked occupied but not referenced by inodes.
+        leaked = allocated_blocks - referenced_blocks
+
+        for block in sorted(leaked):
+            errors.append(f"block {block} is allocated but not referenced")
+
+        # Return all detected errors.
+        return errors
+
 
 if __name__ == "__main__":
     fs = ToyFS()
